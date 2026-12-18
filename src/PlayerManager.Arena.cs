@@ -1,6 +1,4 @@
-﻿namespace AimLOCK;
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -8,74 +6,71 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+
 using DeadworksManaged.Api;
 using DeadworksManaged.Game;
 
+namespace aimLOCK;
+
 public partial class PlayerManager
 {
-    private const float DuelArenaCourtHalfSize = 250f;
-
     private static readonly Vector3 ArenaScoreboardAngles =
         new(180f, 90f, 270f);
+
+    private const float DuelArenaCourtHalfSize = 250f;
     private const float DuelArenaCourtHeight = 200f;
     private const float DuelArenaPlayerMargin = 48f;
     private const float DuelArenaBarrierExpansion = 200f;
     private const float DuelArenaRadiusMarkerWidth = 2f;
-
     // 32 segments per circle (was 48): 416 beam entities for 13 arenas instead of 624,
     // which the server has to check for every player every tick. Still reads as round.
     private const int DuelArenaCircleSegments = 32;
-    private const long FarArenaCheckIntervalMs = 100;
-
     private static readonly float DuelArenaSphereRadius = MathF.Sqrt(
-        (2f * DuelArenaCourtHalfSize * DuelArenaCourtHalfSize) +
-        (DuelArenaCourtHeight * DuelArenaCourtHeight / 4f)) + (DuelArenaPlayerMargin * 2f) + DuelArenaBarrierExpansion;
-
+        2f * DuelArenaCourtHalfSize * DuelArenaCourtHalfSize +
+        DuelArenaCourtHeight * DuelArenaCourtHeight / 4f
+    ) + DuelArenaPlayerMargin * 2f + DuelArenaBarrierExpansion;
     private static readonly float PracticeBotDuelPlayerRadius =
         DuelArenaSphereRadius - DuelArenaPlayerMargin;
-
     private static readonly float PracticeBotMaximumHorizontalRadius =
         MathF.Sqrt(MathF.Max(
             0f,
-            (PracticeBotDuelPlayerRadius * PracticeBotDuelPlayerRadius) -
-                (DuelArenaCourtHeight * DuelArenaCourtHeight / 4f)));
-
+            PracticeBotDuelPlayerRadius * PracticeBotDuelPlayerRadius -
+                DuelArenaCourtHeight * DuelArenaCourtHeight / 4f
+        ));
     private static readonly float PracticeBotMaximumPossibleRange =
         2f * PracticeBotMaximumHorizontalRadius;
-
     private static readonly float PracticeBotMinimumRange =
         PracticeBotMaximumPossibleRange >= PracticeBotDuelMinRange
             ? PracticeBotDuelMinRange
             : PracticeBotMaximumPossibleRange * 0.7f;
-
     private static readonly float PracticeBotMaximumRange =
         Math.Min(
             PracticeBotDuelMaxRange,
-            PracticeBotMaximumPossibleRange);
-
+            PracticeBotMaximumPossibleRange
+        );
     private static readonly float PracticeBotMinimumRangeSquared =
         PracticeBotMinimumRange * PracticeBotMinimumRange;
-
     private static readonly float PracticeBotMaximumRangeSquared =
         PracticeBotMaximumRange * PracticeBotMaximumRange;
-
     private static readonly float DuelArenaOuterRadius =
         DuelArenaSphereRadius + DuelArenaPlayerMargin;
-
     private static readonly float DuelArenaOuterRadiusSquared =
         DuelArenaOuterRadius * DuelArenaOuterRadius;
-
+    private const float ArenaProximityDisarmPadding = 256f;
+    private static readonly float ArenaProximityDisarmRadius =
+        DuelArenaOuterRadius + ArenaProximityDisarmPadding;
+    private static readonly float ArenaProximityDisarmRadiusSquared =
+        ArenaProximityDisarmRadius * ArenaProximityDisarmRadius;
     // Beyond this distance from every arena nobody can reach a wall within
     // FarArenaCheckIntervalMs, so the arena search pauses for that long.
     private static readonly float FarArenaRadius =
         DuelArenaOuterRadius + FarArenaSafetyDistance;
-
     private static readonly float FarArenaRadiusSquared =
         FarArenaRadius * FarArenaRadius;
-
     private static readonly Color DuelArenaCircleColor =
         Color.FromArgb(128, 255, 255, 255);
 
+    private const long FarArenaCheckIntervalMs = 100;
     // Larger than anyone can travel in FarArenaCheckIntervalMs (dashes included).
     private const float FarArenaSafetyDistance = 600f;
 
@@ -106,48 +101,56 @@ public partial class PlayerManager
     private readonly Vector3[] duelArenaSphereCenters;
     private readonly Dictionary<ulong, (int ArenaIndex, bool IsInside)>
         duelArenaBoundaryStates = new();
+    private readonly Dictionary<ulong, uint> arenaDisarmedPawnHandles = new();
 
     public void ShowArenaScoreboard(DuelMatch match)
     {
         int arenaIndex = match.ArenaIndex;
         if (
             arenaIndex < 0 ||
-            arenaIndex >= this.server.DuelLocations.Length ||
-            this.server.DuelLocations[arenaIndex] != match.ArenaPosition)
+            arenaIndex >= server.DuelLocations.Length ||
+            server.DuelLocations[arenaIndex] != match.ArenaPosition
+        )
         {
             Console.WriteLine(
-                $"[aimLOCK] Cannot show scoreboard for invalid duel arena {arenaIndex}.");
+                $"[aimLOCK] Cannot show scoreboard for invalid duel arena {arenaIndex}."
+            );
             return;
         }
 
         if (
-            this.arenaScoreboards.TryGetValue(arenaIndex, out var existing) &&
-            ReferenceEquals(existing.Match, match))
+            arenaScoreboards.TryGetValue(arenaIndex, out var existing) &&
+            ReferenceEquals(existing.Match, match)
+        )
         {
-            this.UpdateArenaScoreboard(match);
+            UpdateArenaScoreboard(match);
             return;
         }
 
-        this.RemoveArenaScoreboard(arenaIndex);
+        RemoveArenaScoreboard(arenaIndex);
 
-        string[] lines = this.BuildArenaScoreboardLines(match);
+        string[] lines = BuildArenaScoreboardLines(match);
         int longestLine = lines.Max(line => line.Length);
         int backgroundGlyphCount = Math.Max(
             1,
             (int)Math.Ceiling(longestLine / 2d) +
-                ArenaScoreboardBackgroundPadding);
+                ArenaScoreboardBackgroundPadding
+        );
         int backgroundLineCount = lines.Length;
         string backgroundLine = new(
             ArenaScoreboardBackgroundGlyph,
-            backgroundGlyphCount);
+            backgroundGlyphCount
+        );
         string backgroundMessage = string.Join(
             "\n",
-            Enumerable.Repeat(backgroundLine, backgroundLineCount));
+            Enumerable.Repeat(backgroundLine, backgroundLineCount)
+        );
         Vector3 position = GetDuelArenaSphereCenter(match.ArenaPosition) +
             new Vector3(
                 0f,
                 0f,
-                DuelArenaCourtHeight + ArenaScoreboardHeightAboveCourt);
+                DuelArenaCourtHeight + ArenaScoreboardHeightAboveCourt
+            );
 
         var background = CPointWorldText.Create(
             backgroundMessage,
@@ -155,11 +158,13 @@ public partial class PlayerManager
             fontSize: ArenaScoreboardFontSize,
             worldUnitsPerPx: ArenaScoreboardWorldUnitsPerPx,
             fontName: "RetailDemo-Bold",
-            reorientMode: 1);
+            reorientMode: 1
+        );
         if (background == null)
         {
             Console.WriteLine(
-                $"[aimLOCK] Failed to create the scoreboard background for duel arena {arenaIndex + 1}.");
+                $"[aimLOCK] Failed to create the scoreboard background for duel arena {arenaIndex + 1}."
+            );
             return;
         }
 
@@ -176,12 +181,14 @@ public partial class PlayerManager
             fontSize: ArenaScoreboardFontSize,
             worldUnitsPerPx: ArenaScoreboardWorldUnitsPerPx,
             fontName: "RetailDemo-Bold",
-            reorientMode: 1);
+            reorientMode: 1
+        );
         if (text == null)
         {
             background.Remove();
             Console.WriteLine(
-                $"[aimLOCK] Failed to create the scoreboard for duel arena {arenaIndex + 1}.");
+                $"[aimLOCK] Failed to create the scoreboard for duel arena {arenaIndex + 1}."
+            );
             return;
         }
 
@@ -189,227 +196,141 @@ public partial class PlayerManager
         text.Fullbright = true;
         text.JustifyHorizontal = HorizontalJustify.Center;
         text.Teleport(angles: ArenaScoreboardAngles);
-        this.arenaScoreboards[arenaIndex] = (match, background, text);
+        arenaScoreboards[arenaIndex] = (match, background, text);
     }
 
     public void UpdateArenaScoreboard(DuelMatch match)
     {
         if (
-            !this.arenaScoreboards.TryGetValue(match.ArenaIndex, out var scoreboard) ||
-            !ReferenceEquals(scoreboard.Match, match))
-        {
+            !arenaScoreboards.TryGetValue(match.ArenaIndex, out var scoreboard) ||
+            !ReferenceEquals(scoreboard.Match, match)
+        )
             return;
-        }
 
-        string[] lines = this.BuildArenaScoreboardLines(match);
+        string[] lines = BuildArenaScoreboardLines(match);
         if (
             scoreboard.Text is { IsValid: true } &&
-            scoreboard.Background is { IsValid: true })
+            scoreboard.Background is { IsValid: true }
+        )
         {
             scoreboard.Text.SetMessage(string.Join("\n", lines));
             return;
         }
 
-        this.RemoveArenaScoreboard(match.ArenaIndex);
-        this.ShowArenaScoreboard(match);
+        RemoveArenaScoreboard(match.ArenaIndex);
+        ShowArenaScoreboard(match);
     }
 
     public void RefreshArenaScoreboards()
     {
-        DuelMatch[] activeMatches = this.arenaScoreboards.Values
+        DuelMatch[] activeMatches = arenaScoreboards.Values
             .Select(scoreboard => scoreboard.Match)
             .ToArray();
         foreach (DuelMatch match in activeMatches)
-        {
-            this.UpdateArenaScoreboard(match);
-        }
+            UpdateArenaScoreboard(match);
     }
 
     public void RemoveArenaScoreboards()
     {
-        foreach (int arenaIndex in this.arenaScoreboards.Keys.ToArray())
-        {
-            this.RemoveArenaScoreboard(arenaIndex);
-        }
-    }
-
-    public void RegisterArenaBoundaryPosition(
-        CCitadelPlayerController player,
-        Vector3 position)
-    {
-        int nearestArenaIndex = -1;
-        float nearestDistanceSquared = float.MaxValue;
-        for (int i = 0; i < this.server.DuelLocations.Length; i++)
-        {
-            float distanceSquared = Vector3.DistanceSquared(
-                position,
-                GetDuelArenaSphereCenter(this.server.DuelLocations[i]));
-            if (distanceSquared < nearestDistanceSquared)
-            {
-                nearestArenaIndex = i;
-                nearestDistanceSquared = distanceSquared;
-            }
-        }
-
-        float arenaSphereRadius = DuelArenaSphereRadius;
-        float detectionRadius = arenaSphereRadius + DuelArenaPlayerMargin;
-        if (
-            nearestArenaIndex < 0 ||
-            nearestDistanceSquared > detectionRadius * detectionRadius)
-        {
-            this.duelArenaBoundaryStates.Remove(player.PlayerSteamId);
-            return;
-        }
-
-        float interiorRadius = arenaSphereRadius - DuelArenaPlayerMargin;
-        this.duelArenaBoundaryStates[player.PlayerSteamId] = (
-            nearestArenaIndex,
-            nearestDistanceSquared <= interiorRadius * interiorRadius);
-    }
-
-    public void CreateDuelArenaRadiusMarkers()
-    {
-        int expectedBeamCount =
-            this.server.DuelLocations.Length * DuelArenaCircleSegments;
-        if (this.duelArenaRadiusBeams.Count(beam => beam.IsValid) == expectedBeamCount)
-        {
-            return;
-        }
-
-        CBeam.RemoveAll(this.duelArenaRadiusBeams);
-
-        for (int arenaIndex = 0; arenaIndex < this.server.DuelLocations.Length; arenaIndex++)
-        {
-            Vector3 arena = this.server.DuelLocations[arenaIndex];
-            Vector3 sphereCenter = GetDuelArenaSphereCenter(arena);
-            float radius = DuelArenaSphereRadius - DuelArenaPlayerMargin;
-            var points = new Vector3[DuelArenaCircleSegments];
-            for (int pointIndex = 0; pointIndex < points.Length; pointIndex++)
-            {
-                float angle =
-                    pointIndex * (2f * MathF.PI / DuelArenaCircleSegments);
-                points[pointIndex] = sphereCenter + new Vector3(
-                    MathF.Cos(angle) * radius,
-                    MathF.Sin(angle) * radius,
-                    0f);
-            }
-
-            var circleBeams = CBeam.CreatePolyline(
-                points,
-                DuelArenaRadiusMarkerWidth,
-                DuelArenaCircleColor,
-                closed: true);
-            if (circleBeams.Count != DuelArenaCircleSegments)
-            {
-                CBeam.RemoveAll(circleBeams);
-                CBeam.RemoveAll(this.duelArenaRadiusBeams);
-                Console.WriteLine("[aimLOCK] Failed to create a complete duel arena boundary circle.");
-                return;
-            }
-
-            this.duelArenaRadiusBeams.AddRange(circleBeams);
-        }
-
-        Console.WriteLine($"[aimLOCK] Created {this.server.DuelLocations.Length} translucent duel arena boundary circles.");
+        foreach (int arenaIndex in arenaScoreboards.Keys.ToArray())
+            RemoveArenaScoreboard(arenaIndex);
     }
 
     private string[] BuildArenaScoreboardLines(DuelMatch match)
     {
         return new[]
         {
-            this.GetParticipantDisplayName(match.Player1),
+            GetParticipantDisplayName(match.Player1),
             $"{match.Score1}  -  {match.Score2}",
-            this.GetParticipantDisplayName(match.Player2),
+            GetParticipantDisplayName(match.Player2)
         };
     }
 
     private string GetParticipantDisplayName(string participantName)
     {
-        var participant = this.FindMatchParticipant(participantName);
+        var participant = FindMatchParticipant(participantName);
         return participant is { IsBot: true }
             ? GetPracticeBotDisplayName(participant) ?? participant.PlayerName
             : participant == null
-                ? this.GetOfflineParticipantName(participantName)
-                : this.server.GuildManager.FormatPlayerNameWithSelectedTag(participant);
+                ? GetOfflineParticipantName(participantName)
+                : server.GuildManager.FormatPlayerNameWithSelectedTag(participant);
     }
 
     private void ResetArenaScoreboardWhenParticipantsLeave(DuelMatch match)
     {
         if (
-            !this.arenaScoreboards.TryGetValue(match.ArenaIndex, out var scoreboard) ||
-            !ReferenceEquals(scoreboard.Match, match))
-        {
+            !arenaScoreboards.TryGetValue(match.ArenaIndex, out var scoreboard) ||
+            !ReferenceEquals(scoreboard.Match, match)
+        )
             return;
-        }
 
         var onlinePlayers = Players.GetAll().ToArray();
         bool player1InArena = IsMatchParticipantInArena(
             match.Player1,
             match.ArenaPosition,
-            onlinePlayers);
+            onlinePlayers
+        );
         bool player2InArena = IsMatchParticipantInArena(
             match.Player2,
             match.ArenaPosition,
-            onlinePlayers);
+            onlinePlayers
+        );
         if (!player1InArena && !player2InArena)
         {
-            this.RemoveArenaScoreboard(match.ArenaIndex);
+            RemoveArenaScoreboard(match.ArenaIndex);
             return;
         }
 
-        this.server.ScheduleOnce(0.25.Seconds(), () =>
-            this.ResetArenaScoreboardWhenParticipantsLeave(match));
+        server.ScheduleOnce(0.25.Seconds(), () =>
+            ResetArenaScoreboardWhenParticipantsLeave(match));
     }
 
     private bool IsMatchParticipantInArena(
         string participantName,
         Vector3 arenaPosition,
-        IEnumerable<CCitadelPlayerController> onlinePlayers)
+        IEnumerable<CCitadelPlayerController> onlinePlayers
+    )
     {
-        var participant = this.FindMatchParticipant(
+        var participant = FindMatchParticipant(
             participantName,
-            onlinePlayers);
+            onlinePlayers
+        );
         var pawn = participant?.GetHeroPawn();
         return pawn is { IsValid: true } &&
             Vector3.DistanceSquared(
                 pawn.Position,
-                GetDuelArenaSphereCenter(arenaPosition)) <= DuelArenaOuterRadiusSquared;
+                GetDuelArenaSphereCenter(arenaPosition)
+            ) <= DuelArenaOuterRadiusSquared;
     }
 
     private void RemoveArenaScoreboard(int arenaIndex)
     {
-        if (!this.arenaScoreboards.Remove(arenaIndex, out var scoreboard))
-        {
+        if (!arenaScoreboards.Remove(arenaIndex, out var scoreboard))
             return;
-        }
 
         if (scoreboard.Text is { IsValid: true })
-        {
             scoreboard.Text.Remove();
-        }
-
         if (scoreboard.Background is { IsValid: true })
-        {
             scoreboard.Background.Remove();
-        }
     }
 
     private DuelMatch? EnforceDuelArenaBounds(
         CBasePlayerController controller,
-        CCitadelPlayerPawn pawn)
+        CCitadelPlayerPawn pawn
+    )
     {
-        if (this.TryGetActiveMatch(controller, out var match))
+        if (TryGetActiveMatch(controller, out var match))
         {
+            arenaDisarmedPawnHandles.Remove(controller.PlayerSteamId);
             if (match.Finished || !match.ArenaInitialized)
-            {
                 return match;
-            }
 
             EnforceSphereBoundary(
                 pawn,
                 match.ArenaPosition,
                 isInside: true,
-                DuelArenaSphereRadius);
+                DuelArenaSphereRadius
+            );
             return match;
         }
 
@@ -417,10 +338,11 @@ public partial class PlayerManager
         int slot = controller.Slot;
         bool hasSlot = (uint)slot < MaxPlayerSlots;
         bool hasBoundaryState =
-            this.duelArenaBoundaryStates.TryGetValue(steamId, out var boundaryState);
+            duelArenaBoundaryStates.TryGetValue(steamId, out var boundaryState);
         long now = Environment.TickCount64;
-        if (!hasBoundaryState && hasSlot && now < this.nextFarArenaCheck[slot])
+        if (!hasBoundaryState && hasSlot && now < nextFarArenaCheck[slot])
         {
+            ReleaseArenaDisarm(controller, pawn);
             return null;
         }
 
@@ -429,16 +351,15 @@ public partial class PlayerManager
         {
             int nearestArenaIndex = -1;
             float nearestDistanceSquared = float.MaxValue;
-            for (int i = 0; i < this.server.DuelLocations.Length; i++)
+            for (int i = 0; i < server.DuelLocations.Length; i++)
             {
-                Vector3 offset = position - this.duelArenaSphereCenters[i];
+                Vector3 offset = position - duelArenaSphereCenters[i];
                 if (
                     MathF.Abs(offset.X) > FarArenaRadius ||
                     MathF.Abs(offset.Y) > FarArenaRadius ||
-                    MathF.Abs(offset.Z) > FarArenaRadius)
-                {
+                    MathF.Abs(offset.Z) > FarArenaRadius
+                )
                     continue;
-                }
 
                 float distanceSquared = offset.LengthSquared();
                 if (distanceSquared < nearestDistanceSquared)
@@ -450,17 +371,17 @@ public partial class PlayerManager
 
             if (
                 nearestArenaIndex < 0 ||
-                nearestDistanceSquared > DuelArenaOuterRadiusSquared)
+                nearestDistanceSquared > ArenaProximityDisarmRadiusSquared
+            )
             {
+                ReleaseArenaDisarm(controller, pawn);
                 // Well clear of every arena: nobody can reach a wall within the next
                 // interval, so skip the arena search until then.
                 if (
                     hasSlot &&
-                    (nearestArenaIndex < 0 || nearestDistanceSquared > FarArenaRadiusSquared))
-                {
-                    this.nextFarArenaCheck[slot] = now + FarArenaCheckIntervalMs;
-                }
-
+                    (nearestArenaIndex < 0 || nearestDistanceSquared > FarArenaRadiusSquared)
+                )
+                    nextFarArenaCheck[slot] = now + FarArenaCheckIntervalMs;
                 return null;
             }
 
@@ -468,31 +389,124 @@ public partial class PlayerManager
                 DuelArenaSphereRadius - DuelArenaPlayerMargin;
             boundaryState = (
                 nearestArenaIndex,
-                nearestDistanceSquared <= interiorRadius * interiorRadius);
-            this.duelArenaBoundaryStates[steamId] = boundaryState;
+                nearestDistanceSquared <= interiorRadius * interiorRadius
+            );
+            duelArenaBoundaryStates[steamId] = boundaryState;
         }
         else if (
             Vector3.DistanceSquared(
                 position,
-                this.duelArenaSphereCenters[boundaryState.ArenaIndex]) > DuelArenaOuterRadiusSquared)
+                duelArenaSphereCenters[boundaryState.ArenaIndex]
+            ) > ArenaProximityDisarmRadiusSquared
+        )
         {
-            this.duelArenaBoundaryStates.Remove(steamId);
+            duelArenaBoundaryStates.Remove(steamId);
+            ReleaseArenaDisarm(controller, pawn);
             return null;
         }
 
-        EnforceSphereBoundary(
-            pawn,
-            this.server.DuelLocations[boundaryState.ArenaIndex],
-            boundaryState.IsInside,
-            DuelArenaSphereRadius);
+        UpdateArenaDisarm(controller, pawn);
+        if (
+            Vector3.DistanceSquared(
+                position,
+                duelArenaSphereCenters[boundaryState.ArenaIndex]
+            ) <= DuelArenaOuterRadiusSquared
+        )
+        {
+            EnforceSphereBoundary(
+                pawn,
+                server.DuelLocations[boundaryState.ArenaIndex],
+                boundaryState.IsInside,
+                DuelArenaSphereRadius
+            );
+        }
         return null;
+    }
+
+    private void UpdateArenaDisarm(
+        CBasePlayerController controller,
+        CCitadelPlayerPawn pawn
+    )
+    {
+        if (
+            controller is not CCitadelPlayerController player ||
+            player.IsBot
+        )
+        {
+            ReleaseArenaDisarm(controller, pawn);
+            return;
+        }
+
+        if (IsSpectating(player))
+        {
+            arenaDisarmedPawnHandles.Remove(player.PlayerSteamId);
+            return;
+        }
+
+        ulong steamId = player.PlayerSteamId;
+        if (
+            arenaDisarmedPawnHandles.TryGetValue(steamId, out uint pawnHandle) &&
+            pawnHandle == pawn.EntityHandle
+        )
+            return;
+
+        arenaDisarmedPawnHandles[steamId] = pawn.EntityHandle;
+        pawn.AddModifier(DisarmedModifierName);
+    }
+
+    private void ReleaseArenaDisarm(
+        CBasePlayerController controller,
+        CCitadelPlayerPawn pawn
+    )
+    {
+        if (arenaDisarmedPawnHandles.Remove(controller.PlayerSteamId))
+            pawn.RemoveModifier(DisarmedModifierName);
+    }
+
+    public void RegisterArenaBoundaryPosition(
+        CCitadelPlayerController player,
+        Vector3 position
+    )
+    {
+        int nearestArenaIndex = -1;
+        float nearestDistanceSquared = float.MaxValue;
+        for (int i = 0; i < server.DuelLocations.Length; i++)
+        {
+            float distanceSquared = Vector3.DistanceSquared(
+                position,
+                GetDuelArenaSphereCenter(server.DuelLocations[i])
+            );
+            if (distanceSquared < nearestDistanceSquared)
+            {
+                nearestArenaIndex = i;
+                nearestDistanceSquared = distanceSquared;
+            }
+        }
+
+        float arenaSphereRadius = DuelArenaSphereRadius;
+        float detectionRadius = arenaSphereRadius + DuelArenaPlayerMargin;
+        if (
+            nearestArenaIndex < 0 ||
+            nearestDistanceSquared > detectionRadius * detectionRadius
+        )
+        {
+            duelArenaBoundaryStates.Remove(player.PlayerSteamId);
+            return;
+        }
+
+        float interiorRadius = arenaSphereRadius - DuelArenaPlayerMargin;
+        duelArenaBoundaryStates[player.PlayerSteamId] = (
+            nearestArenaIndex,
+            nearestDistanceSquared <= interiorRadius * interiorRadius
+        );
     }
 
     private static void EnforceSphereBoundary(
         CCitadelPlayerPawn pawn,
         Vector3 arenaPosition,
         bool isInside,
-        float sphereRadius)
+        float sphereRadius
+    )
     {
         Vector3 sphereCenter = GetDuelArenaSphereCenter(arenaPosition);
         Vector3 offset = pawn.Position - sphereCenter;
@@ -503,14 +517,12 @@ public partial class PlayerManager
         if (
             isInside
                 ? distanceSquared <= boundaryRadius * boundaryRadius
-                : distanceSquared >= boundaryRadius * boundaryRadius)
-        {
+                : distanceSquared >= boundaryRadius * boundaryRadius
+        )
             return;
-        }
 
         float distance = MathF.Sqrt(distanceSquared);
         Vector3 outward = distance > 0f ? offset / distance : Vector3.UnitX;
-
         // Direction that leads back into the allowed area.
         Vector3 allowedDirection = isInside ? -outward : outward;
         float penetration = isInside
@@ -524,14 +536,13 @@ public partial class PlayerManager
         {
             // Escaped far past the wall (dash, knockback, teleport): snap back once.
             if (speedTowardAllowed < 0f)
-            {
                 velocity -= allowedDirection * speedTowardAllowed;
-            }
 
             pawn.Teleport(
-                sphereCenter + (outward * boundaryRadius),
+                sphereCenter + outward * boundaryRadius,
                 null,
-                velocity);
+                velocity
+            );
             return;
         }
 
@@ -543,18 +554,63 @@ public partial class PlayerManager
         float pushBackSpeed = Math.Clamp(
             penetration * 8f,
             BoundaryMinPushBackSpeed,
-            BoundaryMaxPushBackSpeed);
+            BoundaryMaxPushBackSpeed
+        );
         if (speedTowardAllowed >= pushBackSpeed)
-        {
             return;
-        }
 
         velocity += allowedDirection * (pushBackSpeed - speedTowardAllowed);
         pawn.Teleport(null, null, velocity);
     }
 
+    public void CreateDuelArenaRadiusMarkers()
+    {
+        int expectedBeamCount =
+            server.DuelLocations.Length * DuelArenaCircleSegments;
+        if (duelArenaRadiusBeams.Count(beam => beam.IsValid) == expectedBeamCount)
+            return;
+
+        CBeam.RemoveAll(duelArenaRadiusBeams);
+
+        for (int arenaIndex = 0; arenaIndex < server.DuelLocations.Length; arenaIndex++)
+        {
+            Vector3 arena = server.DuelLocations[arenaIndex];
+            Vector3 sphereCenter = GetDuelArenaSphereCenter(arena);
+            float radius = DuelArenaSphereRadius - DuelArenaPlayerMargin;
+            var points = new Vector3[DuelArenaCircleSegments];
+            for (int pointIndex = 0; pointIndex < points.Length; pointIndex++)
+            {
+                float angle =
+                    pointIndex * (2f * MathF.PI / DuelArenaCircleSegments);
+                points[pointIndex] = sphereCenter + new Vector3(
+                    MathF.Cos(angle) * radius,
+                    MathF.Sin(angle) * radius,
+                    0f
+                );
+            }
+
+            var circleBeams = CBeam.CreatePolyline(
+                points,
+                DuelArenaRadiusMarkerWidth,
+                DuelArenaCircleColor,
+                closed: true
+            );
+            if (circleBeams.Count != DuelArenaCircleSegments)
+            {
+                CBeam.RemoveAll(circleBeams);
+                CBeam.RemoveAll(duelArenaRadiusBeams);
+                Console.WriteLine("[aimLOCK] Failed to create a complete duel arena boundary circle.");
+                return;
+            }
+
+            duelArenaRadiusBeams.AddRange(circleBeams);
+        }
+
+        Console.WriteLine($"[aimLOCK] Created {server.DuelLocations.Length} translucent duel arena boundary circles.");
+    }
+
     public void RemoveDuelArenaRadiusMarkers() =>
-        CBeam.RemoveAll(this.duelArenaRadiusBeams);
+        CBeam.RemoveAll(duelArenaRadiusBeams);
 
     /* Where a duelist stands at round start: one on each side, facing in */
     public (Vector3 Position, Vector3 Angles) GetDuelSpawn(DuelMatch match, bool isPlayer1)
@@ -562,16 +618,18 @@ public partial class PlayerManager
         Vector3 arenaCenter = GetDuelArenaSphereCenter(match.ArenaPosition);
         return isPlayer1
             ? (
-                arenaCenter + new Vector3(-aimLOCK.DUELSPAWNOFFSET, 0f, 0f),
-                new Vector3(0f, 45f, 0f))
+                arenaCenter + new Vector3(-aimLOCK.DUEL_SPAWN_OFFSET, 0f, 0f),
+                new Vector3(0f, 45f, 0f)
+            )
             : (
-                arenaCenter + new Vector3(aimLOCK.DUELSPAWNOFFSET, 0f, 0f),
-                new Vector3(0f, 180f, 0f));
+                arenaCenter + new Vector3(aimLOCK.DUEL_SPAWN_OFFSET, 0f, 0f),
+                new Vector3(0f, 180f, 0f)
+            );
     }
-
-    public Vector3 GetDuelArenaCenter(Vector3 arena) =>
-        GetDuelArenaSphereCenter(arena);
 
     private static Vector3 GetDuelArenaSphereCenter(Vector3 arena) =>
         arena + new Vector3(0f, 0f, DuelArenaCourtHeight / 2f);
+
+    public Vector3 GetDuelArenaCenter(Vector3 arena) =>
+        GetDuelArenaSphereCenter(arena);
 }

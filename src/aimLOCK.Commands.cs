@@ -1,12 +1,13 @@
-﻿namespace AimLOCK;
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+
 using DeadworksManaged.Api;
+
+namespace aimLOCK;
 
 public partial class aimLOCK
 {
@@ -16,7 +17,8 @@ public partial class aimLOCK
         "help",
         "commands",
         Description = "List aimLOCK server commands: help [page].",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void HelpCommand(Caller caller, int page = 1)
     {
         if (page == 1)
@@ -31,11 +33,14 @@ public partial class aimLOCK
         else if (page == 2)
         {
             caller.Reply("aimLOCK server commands (page 2/3):");
-            caller.Reply("/stats [player] - View unranked wins, losses, and win rate.");
+            caller.Reply("/stats [player] - View unranked record, win rate, and lifetime accuracy.");
+            caller.Reply("/history - View your five most recent match results and accuracies.");
             caller.Reply("/elo - View ranked Elo, wins, losses, and win rate.");
             caller.Reply("/ping - View your server-reported ping.");
             caller.Reply("/whois <player name> - Look up a player's SteamID64 (permission required).");
             caller.Reply("/resetelo <player name> - Reset Elo to 1000 and ranked wins/losses to 0-0 (permission required).");
+            caller.Reply("/addelo <player name> <amount> - Add ranked Elo (permission required).");
+            caller.Reply("/removeelo <player name> <amount> - Remove ranked Elo (permission required; rating cannot go below 0).");
             caller.Reply("/resetranked <player name> (alias: /resetrankedrecord) - Reset ranked wins/losses, keeping Elo (permission required).");
             caller.Reply("/resetunranked <player name> (alias: /resetunrankedrecord) - Reset unranked wins/losses (permission required).");
             caller.Reply("Use an exact name or unique name prefix. Use /help 1 for queueing or /help 3 for other commands.");
@@ -46,6 +51,7 @@ public partial class aimLOCK
             caller.Reply("/duel <player name> [arena name] - Request a duel; omit the arena for a random map.");
             caller.Reply("/accept - Accept a pending duel request.");
             caller.Reply("/bot [easy|medium|hard] - Start a bot match (default: hard).");
+            caller.Reply("Practice bots check line of sight and avoid strafing behind solid cover.");
             caller.Reply("/botspeed <units/sec> - Set the practice bot's strafe speed (100-2500; default 2500).");
             caller.Reply("/arena [number|name] - List arenas or teleport to one.");
             caller.Reply("/spectate (/spec) list | <player name> - List active matches or spectate one until it ends; the Midtown wall shows arena, queue, players, and score.");
@@ -55,7 +61,7 @@ public partial class aimLOCK
             caller.Reply("/spawn - Return to spawn after a 2-second countdown; forfeits an active duel.");
             caller.Reply("/scoreboard <on|off> - Show or hide the server info UI.");
             caller.Reply("/timezone [IANA ID] - View or set your local time zone.");
-            caller.Reply("/tag <tagname|clear> - Equip or clear your tag; /tag list shows your available tags.");
+            caller.Reply("/tag <tagname|clear> - Equip or clear your tag, including /tag rank; /tag list shows available tags.");
             caller.Reply("/tag give|revoke <player|SteamID64> <tagname> - Grant or take away tag access (aimlock.tags.manage).");
             caller.Reply("/tagoff - Hide your own overhead tag.");
             caller.Reply("/tagon - Show your overhead tag again.");
@@ -74,28 +80,32 @@ public partial class aimLOCK
     [Command(
         "bot",
         Description = "Start a bot match: bot [easy|medium|hard] (default: hard).",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void BotCommand(Caller caller, string? difficulty = "hard")
     {
-        this.PlayerManager.StartPracticeBotMatch(caller, difficulty);
+        PlayerManager.StartPracticeBotMatch(caller, difficulty);
     }
 
     [Command(
         "fixationmax",
         Description = "Unlock and fully upgrade Fixation with a 999-stack cap in Signature3 for all online players.",
         Permission = "aimlock.fixation.max",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void FixationMaxCommand(Caller caller)
     {
-        int updatedPlayers = this.PlayerManager.MaxFixationForOnlinePlayers();
+        int updatedPlayers = PlayerManager.MaxFixationForOnlinePlayers();
         caller.Reply(
-            $"Fully upgraded Fixation with a 999-stack cap for {updatedPlayers} online player(s).");
+            $"Fully upgraded Fixation with a 999-stack cap for {updatedPlayers} online player(s)."
+        );
     }
 
     [Command(
         "botmirror",
         Description = "Toggle whether the practice bot copies the items you buy during a bot match (on by default).",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void BotMirrorCommand(Caller caller)
     {
         if (caller.Player is not { } player)
@@ -104,7 +114,7 @@ public partial class aimLOCK
             return;
         }
 
-        caller.Reply(this.PlayerManager.ToggleBotMirror(player)
+        caller.Reply(PlayerManager.ToggleBotMirror(player)
             ? "Bot mirror on: the bot buys every item you buy in a bot match."
             : "Bot mirror off: the bot keeps its items when you buy.");
     }
@@ -113,7 +123,8 @@ public partial class aimLOCK
         "ab",
         "allowbuy",
         Description = "Allow buying items during your duels: ab <on|off> (off by default). Both players need it on.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void AllowBuyCommand(Caller caller, string? setting = null)
     {
         if (caller.Player is not { } player)
@@ -124,33 +135,32 @@ public partial class aimLOCK
 
         bool allow;
         if (string.Equals(setting, "on", StringComparison.OrdinalIgnoreCase))
-        {
             allow = true;
-        }
         else if (string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase))
-        {
             allow = false;
-        }
         else
         {
             caller.Reply(
-                $"Use /ab on or /ab off. It is {(this.PlayerManager.AllowsDuelBuying(player) ? "on" : "off")} for you.");
+                $"Use /ab on or /ab off. It is {(PlayerManager.AllowsDuelBuying(player) ? "on" : "off")} for you."
+            );
             return;
         }
 
-        this.PlayerManager.SetAllowDuelBuying(player, allow);
+        PlayerManager.SetAllowDuelBuying(player, allow);
         caller.Reply(
             (allow
                 ? "Buying in duels on. It applies when both players have it on."
                 : "Buying in duels off.") +
-            (this.PlayerManager.TryGetActiveMatch(player, out _) ? " This takes effect from your next duel." : string.Empty));
+            (PlayerManager.TryGetActiveMatch(player, out _) ? " This takes effect from your next duel." : "")
+        );
     }
 
     [Command(
         "hidebots",
         Description = "Test: hidebots <off|hero|all> hides practice bots from players outside their match (off is the default).",
         Permission = "aimlock.debug",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void HideBotsCommand(Caller caller, string? setting = null)
     {
         PlayerManager.BotHideMode mode;
@@ -161,11 +171,12 @@ public partial class aimLOCK
             case "all": mode = PlayerManager.BotHideMode.All; break;
             default:
                 caller.Reply(
-                    $"Use /hidebots off, /hidebots hero or /hidebots all. It is {this.PlayerManager.PracticeBotHideMode.ToString().ToLowerInvariant()}.");
+                    $"Use /hidebots off, /hidebots hero or /hidebots all. It is {PlayerManager.PracticeBotHideMode.ToString().ToLowerInvariant()}."
+                );
                 return;
         }
 
-        this.PlayerManager.SetPracticeBotHideMode(mode);
+        PlayerManager.SetPracticeBotHideMode(mode);
         caller.Reply($"Practice bot hiding: {setting!.Trim().ToLowerInvariant()}. Resets to off on server restart.");
     }
 
@@ -173,46 +184,47 @@ public partial class aimLOCK
         "hidepassive",
         Description = "Crash test: hidepassive <on|off> keeps the Fixation passive off the clients (on, the default) or sends it (off).",
         Permission = "aimlock.debug",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void HidePassiveCommand(Caller caller, string? setting = null)
     {
         bool hide;
         if (string.Equals(setting, "on", StringComparison.OrdinalIgnoreCase))
-        {
             hide = true;
-        }
         else if (string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase))
-        {
             hide = false;
-        }
         else
         {
             caller.Reply(
-                $"Use /hidepassive on or /hidepassive off. It is {(this.PlayerManager.HideFixationPassive ? "on" : "off")}.");
+                $"Use /hidepassive on or /hidepassive off. It is {(PlayerManager.HideFixationPassive ? "on" : "off")}."
+            );
             return;
         }
 
-        int updated = this.PlayerManager.SetHideFixationPassive(hide);
+        int updated = PlayerManager.SetHideFixationPassive(hide);
         caller.Reply(
             (hide
                 ? "Fixation passive hidden again (no HUD icon)"
                 : "Fixation passive now sent to clients (the HUD icon comes back)") +
-            $"; Fixation redone for {updated} hero(es). Resets on server restart.");
+            $"; Fixation redone for {updated} hero(es). Resets on server restart."
+        );
     }
 
     [Command(
         "botspeed",
         Description = "Set the practice bot's strafe speed: botspeed <100-2500 units/sec>.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void BotSpeedCommand(Caller caller, float speed)
     {
-        this.PlayerManager.SetPracticeBotStrafeSpeed(caller, speed);
+        PlayerManager.SetPracticeBotStrafeSpeed(caller, speed);
     }
 
     [Command(
         "guild",
         Description = "Create and manage player guilds: guild help.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void GuildCommand(Caller caller, params string[] arguments)
     {
         var player = caller.Player;
@@ -224,23 +236,22 @@ public partial class aimLOCK
 
         try
         {
-            string response = this.GuildManager.ExecuteCommand(player, arguments);
+            string response = GuildManager.ExecuteCommand(player, arguments);
             if (
                 arguments.Length > 0 &&
                 arguments[0].ToLowerInvariant() is
                     "create" or "join" or "accept" or "leave" or "disband" or
                     "mode" or "access" or "newtag" or "rename" or "kick" or
-                    "transfer")
+                    "transfer"
+            )
             {
-                this.LeaderboardManager.Refresh();
-                this.PlayerManager.RefreshArenaScoreboards();
-                this.PlayerTagManager.RefreshGuildTags();
+                LeaderboardManager.Refresh();
+                PlayerManager.RefreshArenaScoreboards();
+                PlayerTagManager.RefreshGuildTags();
             }
 
             foreach (string line in response.Split('\n'))
-            {
                 caller.Reply(line);
-            }
         }
         catch (IOException ex)
         {
@@ -272,19 +283,20 @@ public partial class aimLOCK
             return;
         }
 
-        this.Queue.JoinQueue(caller, parsedQueueType);
+        Queue.JoinQueue(caller, parsedQueueType);
     }
 
     [Command("leave", Description = "Remove player from queue.")]
     public void LeaveQueue(Caller caller)
     {
-        this.Queue.LeaveQueue(caller);
+        Queue.LeaveQueue(caller);
     }
 
     [Command(
         "pbmm",
         Description = "Enable or disable ping-based matchmaking: pbmm <on|off>.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void PingBasedMatchmakingCommand(Caller caller, string setting)
     {
         var player = caller.Player;
@@ -311,23 +323,26 @@ public partial class aimLOCK
 
         try
         {
-            this.PlayerManager.SetPingBasedMatchmakingEnabled(player, enabled);
+            PlayerManager.SetPingBasedMatchmakingEnabled(player, enabled);
             caller.Reply(
                 enabled
                     ? "Ping-based matchmaking enabled."
-                    : "Ping-based matchmaking disabled; you can be matched with any queued player.");
-            this.Queue.TryStartMatches();
+                    : "Ping-based matchmaking disabled; you can be matched with any queued player."
+            );
+            Queue.TryStartMatches();
         }
         catch (IOException ex)
         {
             Console.WriteLine(
-                $"Failed to update ping-based matchmaking for {player.PlayerName}: {ex}");
+                $"Failed to update ping-based matchmaking for {player.PlayerName}: {ex}"
+            );
             caller.Reply("Could not save your ping-based matchmaking setting.");
         }
         catch (ArgumentOutOfRangeException ex)
         {
             Console.WriteLine(
-                $"Invalid Steam ID for ping-based matchmaking setting: {ex}");
+                $"Invalid Steam ID for ping-based matchmaking setting: {ex}"
+            );
             caller.Reply("Your player account is not ready; try again shortly.");
         }
     }
@@ -336,7 +351,8 @@ public partial class aimLOCK
         "handicap",
         "handi",
         Description = "Set your own duel lifesteal percent: handicap <number> (handicap off to clear).",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void HandicapCommand(Caller caller, string? value = null)
     {
         var player = caller.Player;
@@ -346,7 +362,7 @@ public partial class aimLOCK
             return;
         }
 
-        float duelPercent = this.PlayerManager.DuelLifestealPercent;
+        float duelPercent = PlayerManager.DuelLifestealPercent;
         float? percent;
         if (string.Equals(value, "off", StringComparison.OrdinalIgnoreCase))
         {
@@ -358,28 +374,31 @@ public partial class aimLOCK
         }
         else
         {
-            float? current = this.PlayerManager.GetHandicapLifestealPercent(player);
+            float? current = PlayerManager.GetHandicapLifestealPercent(player);
             caller.Reply(
                 $"Use /handicap <number from 0 to {duelPercent:0.#}>, for example /handi {duelPercent:0.#}, " +
                 "or /handicap off. " +
                 (current is { } currentPercent
                     ? $"Your duel lifesteal is set to {MathF.Min(currentPercent, duelPercent):0.#}%."
-                    : $"You have no handicap; your duel lifesteal is {duelPercent:0.#}%."));
+                    : $"You have no handicap; your duel lifesteal is {duelPercent:0.#}%.")
+            );
             return;
         }
 
         try
         {
-            this.PlayerManager.SetHandicapLifestealPercent(player, percent);
+            PlayerManager.SetHandicapLifestealPercent(player, percent);
             caller.Reply(
                 percent is { } saved
                     ? $"Handicap set. Your duel lifesteal is {saved:0.#}% until you change it."
-                    : $"Handicap off. Your duel lifesteal is back to {duelPercent:0.#}%.");
+                    : $"Handicap off. Your duel lifesteal is back to {duelPercent:0.#}%."
+            );
         }
         catch (IOException ex)
         {
             Console.WriteLine(
-                $"Failed to update handicap for {player.PlayerName}: {ex}");
+                $"Failed to update handicap for {player.PlayerName}: {ex}"
+            );
             caller.Reply("Could not save your handicap setting.");
         }
         catch (ArgumentOutOfRangeException ex)
@@ -394,21 +413,40 @@ public partial class aimLOCK
         "ls",
         Description = "Set the lifesteal percent for duels and bot matches: lifesteal <number>.",
         Permission = "aimlock.lifesteal",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void LifestealCommand(Caller caller, string? value = null)
     {
         if (!TryParsePercent(value, out float percent))
         {
             caller.Reply(
                 "Use /lifesteal <number from 0 to 100>, for example /ls 85. " +
-                $"Duel and bot lifesteal is {this.PlayerManager.DuelLifestealPercent:0.#}%.");
+                $"Duel and bot lifesteal is {PlayerManager.DuelLifestealPercent:0.#}%."
+            );
             return;
         }
 
-        this.PlayerManager.SetDuelLifestealPercent(percent);
+        PlayerManager.SetDuelLifestealPercent(percent);
         caller.Reply(
             $"Duel and bot lifesteal set to {percent:0.#}% until the server restarts. " +
-            "Lifesteal outside duels stays at 100%.");
+            "Lifesteal outside duels stays at 100%."
+        );
+    }
+
+    private static bool TryParsePercent(string? value, out float percent)
+    {
+        percent = 0f;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        return float.TryParse(
+                value.Trim().TrimEnd('%'),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out percent
+            ) &&
+            percent >= 0f &&
+            percent <= 100f;
     }
 
     [Command("spawn", Description = "Return to spawn after a 2-second countdown or forfeit an active duel (instant in bot matches).")]
@@ -421,11 +459,11 @@ public partial class aimLOCK
             return;
         }
 
-        if (this.PlayerManager.TryGetActiveMatch(player, out var activeMatch))
+        if (PlayerManager.TryGetActiveMatch(player, out var activeMatch))
         {
             bool isBotMatch =
-                this.PlayerManager.FindMatchParticipant(activeMatch.Player1)?.IsBot == true ||
-                this.PlayerManager.FindMatchParticipant(activeMatch.Player2)?.IsBot == true;
+                PlayerManager.FindMatchParticipant(activeMatch.Player1)?.IsBot == true ||
+                PlayerManager.FindMatchParticipant(activeMatch.Player2)?.IsBot == true;
 
             // Bot matches record nothing, so leaving one needs no countdown.
             if (isBotMatch)
@@ -443,21 +481,19 @@ public partial class aimLOCK
             void ForfeitToSpawn()
             {
                 if (!player.IsValid)
-                {
                     return;
-                }
 
                 if (
-                    this.PlayerManager.TryGetActiveMatch(player, out var currentMatch) &&
+                    PlayerManager.TryGetActiveMatch(player, out var currentMatch) &&
                     ReferenceEquals(currentMatch, activeMatch) &&
-                    this.PlayerManager.ForfeitMatch(
-                        this.PlayerManager.GetMatchParticipantName(player)))
+                    PlayerManager.ForfeitMatch(
+                        PlayerManager.GetMatchParticipantName(player)
+                    )
+                )
                 {
-                    this.UIManager.RestoreServerInfoAfterSpawn(player);
+                    UIManager.RestoreServerInfoAfterSpawn(player);
                     if (!isBotMatch)
-                    {
                         caller.Reply("Forfeit recorded as a loss. The match has ended.");
-                    }
                 }
                 else
                 {
@@ -478,45 +514,27 @@ public partial class aimLOCK
         ScheduleOnce(2.Seconds(), () =>
         {
             if (!player.IsValid || !pawn.IsValid)
-            {
                 return;
-            }
 
-            if (this.PlayerManager.TryGetActiveMatch(player, out _))
+            if (PlayerManager.TryGetActiveMatch(player, out _))
             {
                 caller.Reply("You joined a match; /spawn was cancelled.");
                 return;
             }
 
-            this.PlayerManager.StopSpectating(player);
-            this.PlayerManager.EnsureTeam(player, 2);
+            PlayerManager.StopSpectating(player);
+            PlayerManager.EnsureTeam(player, 2);
             pawn.Teleport(MidtownSpawnPosition, null, null);
-            this.UIManager.RestoreServerInfoAfterSpawn(player);
+            UIManager.RestoreServerInfoAfterSpawn(player);
             caller.Reply("Returned to spawn.");
         });
-    }
-
-    private static bool TryParsePercent(string? value, out float percent)
-    {
-        percent = 0f;
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return false;
-        }
-
-        return float.TryParse(
-                value.Trim().TrimEnd('%'),
-                System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out percent) &&
-            percent >= 0f &&
-            percent <= 100f;
     }
 
     [Command(
         "scoreboard",
         Description = "Show or hide the server info UI: scoreboard <on|off>.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void ScoreboardCommand(Caller caller, string state)
     {
         var player = caller.Player;
@@ -541,21 +559,33 @@ public partial class aimLOCK
             return;
         }
 
-        this.UIManager.SetServerInfoVisibility(player, visible);
+        UIManager.SetServerInfoVisibility(player, visible);
         caller.Reply(
-            $"Server info UI turned {(visible ? "on" : "off")}.");
+            $"Server info UI turned {(visible ? "on" : "off")}."
+        );
     }
 
-    [Command("stats", Description = "View player stats.")]
+    [Command("stats", Description = "View player stats and lifetime accuracy.")]
     public void StatsCommand(Caller caller, string? targetName = null)
     {
-        this.PlayerManager.StatsCommand(caller, targetName);
+        PlayerManager.StatsCommand(caller, targetName);
+    }
+
+    [Command(
+        "history",
+        Description = "View your five most recent match results and accuracies.",
+        SuppressChat = true
+    )]
+    public void MatchHistoryCommand(Caller caller)
+    {
+        PlayerManager.MatchHistoryCommand(caller);
     }
 
     [Command(
         "elo",
         Description = "Check your ranked Elo rating.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void EloCommand(Caller caller)
     {
         var player = caller.Player;
@@ -566,9 +596,10 @@ public partial class aimLOCK
             return;
         }
 
-        RankedEloStats stats = this.RankedElo.GetStats(
+        RankedEloStats stats = RankedElo.GetStats(
             player.PlayerSteamId.ToString(),
-            player.PlayerName);
+            player.PlayerName
+        );
         int rankedGames = stats.Wins + stats.Losses;
         float rankedWinRate = rankedGames > 0
             ? (float)stats.Wins / rankedGames * 100f
@@ -577,13 +608,15 @@ public partial class aimLOCK
         caller.Reply(
             $"[{player.PlayerName}] Ranked | " +
             $"Record: {stats.Wins}-{stats.Losses} | " +
-            $"Elo: {stats.Rating} | WR: {rankedWinRate:F1}%");
+            $"Elo: {stats.Rating} | WR: {rankedWinRate:F1}%"
+        );
     }
 
     [Command(
         "ping",
         Description = "View your server-reported ping.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void PingCommand(Caller caller)
     {
         var player = caller.Player;
@@ -593,22 +626,24 @@ public partial class aimLOCK
             return;
         }
 
-        if (this.PingManager.TryGetPing(player, out int pingMs))
+        if (PingManager.TryGetPing(player, out int pingMs))
         {
             caller.Reply($"[PING] {pingMs} ms (server-reported).");
             return;
         }
 
-        this.PingManager.Refresh();
+        PingManager.Refresh();
         caller.Reply(
             "[PING] No fresh, unambiguous server reading is available yet. " +
-            "Try /ping again shortly.");
+            "Try /ping again shortly."
+        );
     }
 
     [Command(
         "timezone",
         Description = "Show or set your timezone: timezone <IANA ID>.",
-        SuppressChat = true)]
+        SuppressChat = true
+    )]
     public void TimeZoneCommand(Caller caller, string? ianaTimeZoneId = null)
     {
         var player = caller.Player;
@@ -622,29 +657,32 @@ public partial class aimLOCK
         {
             Chat.PrintToChat(
                 player,
-                $"[TIME] Timezone: {this.PlayerManager.GetTimeZoneId(player.PlayerSteamId)}. " +
-                "Set it with /timezone <IANA ID>.");
+                $"[TIME] Timezone: {PlayerManager.GetTimeZoneId(player.PlayerSteamId)}. " +
+                "Set it with /timezone <IANA ID>."
+            );
             return;
         }
 
         try
         {
-            this.PlayerManager.SetTimeZone(player, ianaTimeZoneId);
-            this.UIManager.ShowQueuePanel(player);
+            PlayerManager.SetTimeZone(player, ianaTimeZoneId);
+            UIManager.ShowQueuePanel(player);
             Chat.PrintToChat(player, $"[TIME] Timezone set to {ianaTimeZoneId}.");
         }
         catch (TimeZoneNotFoundException)
         {
             Chat.PrintToChat(
                 player,
-                $"[TIME] Unknown IANA timezone: {ianaTimeZoneId}.");
+                $"[TIME] Unknown IANA timezone: {ianaTimeZoneId}."
+            );
         }
         catch (InvalidTimeZoneException ex)
         {
             Console.WriteLine($"Invalid timezone data for {ianaTimeZoneId}: {ex}");
             Chat.PrintToChat(
                 player,
-                "[TIME] That timezone is unavailable on the server.");
+                "[TIME] That timezone is unavailable on the server."
+            );
         }
         catch (IOException ex)
         {

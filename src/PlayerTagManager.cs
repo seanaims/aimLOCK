@@ -1,12 +1,13 @@
-﻿namespace AimLOCK;
-
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+
 using DeadworksManaged.Api;
+
+namespace aimLOCK;
 
 public enum PlayerTag
 {
@@ -17,34 +18,42 @@ public enum PlayerTag
     Aimlock,
     Supporter,
     GuildTag,
+    Rank
 }
 
 public sealed class PlayerTagManager
 {
-    public const string TagsFileName = "player-tags.json";
-    public const string StableTagsFileName = "player-tags-by-id.json";
-    public const string GrantedTagsFileName = "player-tag-grants.json";
-    public const string VisibilityFileName = "player-tag-visibility.json";
-    public const string StableVisibilityFileName = "player-tag-visibility-by-id.json";
-    public const string ClearedTagsFileName = "player-tag-cleared-by-id.json";
-
     private const int PawnRetries = 8;
     private const float TagHeight = 100f;
     private const float FontSize = 64f;
     private const float WorldUnitsPerPx = 0.2f;
     private const float TagBackgroundPadding = 8f;
+    private const float RankTagExtraBackgroundPadding = FontSize * WorldUnitsPerPx;
     private const int TagBackgroundRows = 1;
     private const byte TagBackgroundAlpha = 160;
     private const char TagBackgroundGlyph = '\u2588';
-
     // Stands the text upright; billboard mode then only turns it around the up axis.
     private static readonly Vector3 UprightTextAngles = new(180f, 90f, 270f);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true,
+        WriteIndented = true
     };
 
+    private readonly aimLOCK server;
+    public const string TagsFileName = "player-tags.json";
+    public const string StableTagsFileName = "player-tags-by-id.json";
+    public const string GrantedTagsFileName = "player-tag-grants.json";
+    public const string VisibilityFileName = "player-tag-visibility.json";
+    public const string StableVisibilityFileName = "player-tag-visibility-by-id.json";
+    private readonly string tagsFilePath = JsonStore.PathFor(TagsFileName);
+    private readonly string stableTagsFilePath = JsonStore.PathFor(StableTagsFileName);
+    private readonly string grantedTagsFilePath = JsonStore.PathFor(GrantedTagsFileName);
+    private readonly string visibilityFilePath = JsonStore.PathFor(VisibilityFileName);
+    private readonly string stableVisibilityFilePath =
+        JsonStore.PathFor(StableVisibilityFileName);
+    public const string ClearedTagsFileName = "player-tag-cleared-by-id.json";
+    private readonly string clearedTagsFilePath = JsonStore.PathFor(ClearedTagsFileName);
     // Best first: the tag a player gets automatically when they have not chosen one.
     private static readonly PlayerTag[] TagPriority =
     {
@@ -55,124 +64,81 @@ public sealed class PlayerTagManager
         PlayerTag.Twitch,
         PlayerTag.Supporter,
         PlayerTag.GuildTag,
+        PlayerTag.Rank,
     };
-
-    private readonly aimLOCK server;
-    private readonly string tagsFilePath = JsonStore.PathFor(TagsFileName);
-    private readonly string stableTagsFilePath = JsonStore.PathFor(StableTagsFileName);
-    private readonly string grantedTagsFilePath = JsonStore.PathFor(GrantedTagsFileName);
-    private readonly string visibilityFilePath = JsonStore.PathFor(VisibilityFileName);
-    private readonly string stableVisibilityFilePath =
-        JsonStore.PathFor(StableVisibilityFileName);
-    private readonly string clearedTagsFilePath = JsonStore.PathFor(ClearedTagsFileName);
-
     private readonly Dictionary<string, PlayerTag> tags =
         new(StringComparer.OrdinalIgnoreCase);
-
     private readonly Dictionary<ulong, PlayerTag> stableTags = new();
     private readonly Dictionary<ulong, HashSet<PlayerTag>> grantedTags = new();
-    private readonly Dictionary<ulong, CPointWorldText> activeTags = new();
+    private readonly Dictionary<ulong, List<CPointWorldText>> activeTags = new();
     private readonly Dictionary<ulong, CPointWorldText> activeTagBackgrounds = new();
     private readonly Dictionary<ulong, PlayerTag> activeTagValues = new();
+    private readonly Dictionary<ulong, string> activeTagDisplayTexts = new();
     private readonly Dictionary<ulong, uint> activeTagPawnHandles = new();
     private readonly Dictionary<ulong, int> refreshVersions = new();
     private readonly HashSet<string> hiddenTags =
         new(StringComparer.OrdinalIgnoreCase);
-
     private readonly HashSet<ulong> hiddenSteamIds = new();
-
     // Players who removed their tag on purpose; they are not given one automatically.
     private readonly HashSet<ulong> clearedSteamIds = new();
 
     public PlayerTagManager(aimLOCK server)
     {
         this.server = server;
-        this.LoadTags();
-        this.LoadHiddenTags();
-        this.LoadStableTags();
-        this.LoadGrantedTags();
-        this.LoadHiddenSteamIds();
-        this.LoadClearedSteamIds();
+        LoadTags();
+        LoadHiddenTags();
+        LoadStableTags();
+        LoadGrantedTags();
+        LoadHiddenSteamIds();
+        LoadClearedSteamIds();
     }
-
-    public static bool TryParseTag(string tagName, out PlayerTag tag)
-    {
-        tag = tagName.Trim().ToUpperInvariant() switch
-        {
-            "YT" => PlayerTag.YouTube,
-            "TTV" => PlayerTag.Twitch,
-            "OWNER" => PlayerTag.Owner,
-            "STAFF" => PlayerTag.Staff,
-            "AIMLOCK" => PlayerTag.Aimlock,
-            "SUPPORTER" => PlayerTag.Supporter,
-            "GUILD" or "GUILDTAG" => PlayerTag.GuildTag,
-            _ => (PlayerTag)(-1),
-        };
-        return Enum.IsDefined(typeof(PlayerTag), tag);
-    }
-
-    public static string GetTagToken(PlayerTag tag) =>
-        tag switch
-        {
-            PlayerTag.YouTube => "YT",
-            PlayerTag.Twitch => "TTV",
-            PlayerTag.Owner => "OWNER",
-            PlayerTag.Staff => "STAFF",
-            PlayerTag.Aimlock => "AIMLOCK",
-            PlayerTag.Supporter => "SUPPORTER",
-            PlayerTag.GuildTag => "GUILDTAG",
-            _ => throw new ArgumentOutOfRangeException(nameof(tag)),
-        };
 
     public void Initialize()
     {
-        this.MigrateNameKeyedTags();
+        MigrateNameKeyedTags();
 
         foreach (var player in Players.GetAll())
-        {
             RefreshPlayerTag(player);
-        }
     }
 
     public void SetTag(ulong steamId, PlayerTag tag)
     {
-        var updatedStableTags = new Dictionary<ulong, PlayerTag>(this.stableTags)
+        var updatedStableTags = new Dictionary<ulong, PlayerTag>(stableTags)
         {
-            [steamId] = tag,
+            [steamId] = tag
         };
 
-        this.SaveStableTags(updatedStableTags);
-        this.ReplaceStableTags(updatedStableTags);
-        this.SetTagCleared(steamId, false);
-        this.RefreshOnlinePlayer(steamId);
+        SaveStableTags(updatedStableTags);
+        ReplaceStableTags(updatedStableTags);
+        SetTagCleared(steamId, false);
+        RefreshOnlinePlayer(steamId);
     }
 
     /* A deliberate removal: the player is not given a tag automatically afterwards */
     public void ClearTag(ulong steamId)
     {
-        this.RemoveTag(steamId);
-        this.SetTagCleared(steamId, true);
+        RemoveTag(steamId);
+        SetTagCleared(steamId, true);
     }
 
     public bool RemoveTag(ulong steamId)
     {
-        var updatedStableTags = new Dictionary<ulong, PlayerTag>(this.stableTags);
+        var updatedStableTags = new Dictionary<ulong, PlayerTag>(stableTags);
         if (!updatedStableTags.Remove(steamId))
-        {
             return false;
-        }
 
-        this.SaveStableTags(updatedStableTags);
-        this.ReplaceStableTags(updatedStableTags);
-        this.RefreshOnlinePlayer(steamId);
+        SaveStableTags(updatedStableTags);
+        ReplaceStableTags(updatedStableTags);
+        RefreshOnlinePlayer(steamId);
         return true;
     }
 
     public void GrantTag(ulong steamId, PlayerTag tag)
     {
-        var updatedGrants = this.grantedTags.ToDictionary(
+        var updatedGrants = grantedTags.ToDictionary(
             entry => entry.Key,
-            entry => new HashSet<PlayerTag>(entry.Value));
+            entry => new HashSet<PlayerTag>(entry.Value)
+        );
         if (!updatedGrants.TryGetValue(steamId, out var playerTags))
         {
             playerTags = new HashSet<PlayerTag>();
@@ -180,36 +146,37 @@ public sealed class PlayerTagManager
         }
 
         playerTags.Add(tag);
-        this.SaveGrantedTags(updatedGrants);
-        this.ReplaceGrantedTags(updatedGrants);
+        SaveGrantedTags(updatedGrants);
+        ReplaceGrantedTags(updatedGrants);
     }
 
     public bool RevokeTag(ulong steamId, PlayerTag tag)
     {
-        var updatedGrants = this.grantedTags.ToDictionary(
+        var updatedGrants = grantedTags.ToDictionary(
             entry => entry.Key,
-            entry => new HashSet<PlayerTag>(entry.Value));
+            entry => new HashSet<PlayerTag>(entry.Value)
+        );
         if (
             !updatedGrants.TryGetValue(steamId, out var playerTags) ||
-            !playerTags.Remove(tag))
+            !playerTags.Remove(tag)
+        )
         {
             return false;
         }
 
         if (playerTags.Count == 0)
-        {
             updatedGrants.Remove(steamId);
-        }
 
-        this.SaveGrantedTags(updatedGrants);
-        this.ReplaceGrantedTags(updatedGrants);
+        SaveGrantedTags(updatedGrants);
+        ReplaceGrantedTags(updatedGrants);
 
         if (
-            this.stableTags.TryGetValue(steamId, out PlayerTag equippedTag) &&
-            equippedTag == tag)
+            stableTags.TryGetValue(steamId, out PlayerTag equippedTag) &&
+            equippedTag == tag
+        )
         {
-            this.RemoveTag(steamId);
-            this.TryAutoEquipBestTag(steamId);
+            RemoveTag(steamId);
+            TryAutoEquipBestTag(steamId);
         }
 
         return true;
@@ -218,33 +185,32 @@ public sealed class PlayerTagManager
     /* Tags the player may wear, best first */
     public PlayerTag[] GetUsableTags(ulong steamId)
     {
-        bool inGuild = this.server.GuildManager.GetMemberTag(steamId) != null;
+        bool inGuild = server.GuildManager.GetMemberTag(steamId) != null;
         return TagPriority
             .Where(tag =>
-                tag == PlayerTag.GuildTag ? inGuild : this.CanUseTag(steamId, tag))
+                tag == PlayerTag.GuildTag ? inGuild : CanUseTag(steamId, tag)
+            )
             .ToArray();
     }
 
     public bool IsWearing(ulong steamId, PlayerTag tag) =>
-        this.stableTags.TryGetValue(steamId, out PlayerTag equippedTag) && equippedTag == tag;
+        stableTags.TryGetValue(steamId, out PlayerTag equippedTag) && equippedTag == tag;
 
     /* Gives the best usable tag to a player who has none and never removed theirs */
     public bool TryAutoEquipBestTag(ulong steamId)
     {
-        if (this.stableTags.ContainsKey(steamId) || this.clearedSteamIds.Contains(steamId))
-        {
+        if (stableTags.ContainsKey(steamId) || clearedSteamIds.Contains(steamId))
             return false;
-        }
 
-        PlayerTag[] usableTags = this.GetUsableTags(steamId);
+        PlayerTag[] usableTags = GetUsableTags(steamId)
+            .Where(tag => tag != PlayerTag.Rank)
+            .ToArray();
         if (usableTags.Length == 0)
-        {
             return false;
-        }
 
         try
         {
-            this.SetTag(steamId, usableTags[0]);
+            SetTag(steamId, usableTags[0]);
             return true;
         }
         catch (IOException ex)
@@ -263,48 +229,55 @@ public sealed class PlayerTagManager
     public string? GetTagHint(ulong steamId)
     {
         if (
-            this.hiddenSteamIds.Contains(steamId) ||
-            !this.stableTags.TryGetValue(steamId, out PlayerTag equippedTag))
+            hiddenSteamIds.Contains(steamId) ||
+            !stableTags.TryGetValue(steamId, out PlayerTag equippedTag)
+        )
         {
             return null;
         }
 
-        string[] otherTags = this.GetUsableTags(steamId)
+        string[] otherTags = GetUsableTags(steamId)
             .Where(tag => tag != equippedTag)
             .Select(GetTagToken)
             .ToArray();
         if (otherTags.Length == 0)
-        {
             return null;
-        }
 
         return
             $"[aimLOCK] Your overhead tag is {GetTagToken(equippedTag)}. " +
             $"You also have: {string.Join(", ", otherTags)}. Change it with /tag <name>.";
     }
 
+
     // Guild members can always wear their own guild's tag; every other tag is granted.
     public bool CanUseTag(ulong steamId, PlayerTag tag) =>
+        tag == PlayerTag.Rank ||
         (tag == PlayerTag.GuildTag &&
-            this.server.GuildManager.GetMemberTag(steamId) != null) ||
-        (this.grantedTags.TryGetValue(steamId, out var playerTags) &&
+            server.GuildManager.GetMemberTag(steamId) != null) ||
+        (grantedTags.TryGetValue(steamId, out var playerTags) &&
             playerTags.Contains(tag));
 
     public string FormatPlayerNameWithSelectedTag(
         ulong steamId,
         string playerName,
-        string? guildTag)
+        string? guildTag
+    )
     {
-        if (!this.stableTags.TryGetValue(steamId, out PlayerTag tag))
-        {
+        if (!stableTags.TryGetValue(steamId, out PlayerTag tag))
             return playerName;
-        }
-
         if (tag == PlayerTag.GuildTag)
-        {
             return string.IsNullOrWhiteSpace(guildTag)
                 ? playerName
                 : $"[{guildTag}] {playerName}";
+        if (tag == PlayerTag.Rank)
+        {
+            int rating = server.RankedElo.GetStats(
+                steamId.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture
+                ),
+                playerName
+            ).Rating;
+            return $"{RankedEloManager.GetRankTag(rating).Text} {playerName}";
         }
 
         string overheadTag = tag switch
@@ -315,29 +288,27 @@ public sealed class PlayerTagManager
             PlayerTag.Staff => "[STAFF]",
             PlayerTag.Aimlock => "[aimlock.xyz]",
             PlayerTag.Supporter => "[♥]",
-            _ => throw new ArgumentOutOfRangeException(nameof(tag)),
+            PlayerTag.Rank => throw new InvalidOperationException(
+                "Rank tags are formatted using the player's current Elo."
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(tag))
         };
         return $"{overheadTag} {playerName}";
     }
 
     public string GetGrantedTagList(ulong steamId)
     {
-        var usableTags = this.grantedTags.TryGetValue(steamId, out var playerTags)
+        var usableTags = grantedTags.TryGetValue(steamId, out var playerTags)
             ? new HashSet<PlayerTag>(playerTags)
             : new HashSet<PlayerTag>();
-        if (this.server.GuildManager.GetMemberTag(steamId) != null)
-        {
+        usableTags.Add(PlayerTag.Rank);
+        if (server.GuildManager.GetMemberTag(steamId) != null)
             usableTags.Add(PlayerTag.GuildTag);
-        }
         else
-        {
             usableTags.Remove(PlayerTag.GuildTag);
-        }
 
         if (usableTags.Count == 0)
-        {
             return "No overhead tags have been granted to you yet.";
-        }
 
         string[] names = usableTags
             .Select(GetTagToken)
@@ -352,10 +323,7 @@ public sealed class PlayerTagManager
         {
             // A player with no tag who just joined a guild gets the guild tag.
             if (!player.IsBot)
-            {
                 TryAutoEquipBestTag(player.PlayerSteamId);
-            }
-
             RefreshPlayerTag(player);
         }
     }
@@ -363,107 +331,27 @@ public sealed class PlayerTagManager
     public void RefreshPlayerTag(CCitadelPlayerController player)
     {
         ulong steamId = player.PlayerSteamId;
-        int version = this.refreshVersions.TryGetValue(steamId, out int currentVersion)
+        int version = refreshVersions.TryGetValue(steamId, out int currentVersion)
             ? currentVersion + 1
             : 1;
-        this.refreshVersions[steamId] = version;
-        this.RefreshPlayerTag(player, version, PawnRetries);
+        refreshVersions[steamId] = version;
+        RefreshPlayerTag(player, version, PawnRetries);
     }
 
     public void SetTagVisibility(CCitadelPlayerController player, bool visible)
     {
-        var updatedHiddenSteamIds = new HashSet<ulong>(this.hiddenSteamIds);
+        var updatedHiddenSteamIds = new HashSet<ulong>(hiddenSteamIds);
 
         if (visible)
-        {
             updatedHiddenSteamIds.Remove(player.PlayerSteamId);
-        }
         else
-        {
             updatedHiddenSteamIds.Add(player.PlayerSteamId);
-        }
 
-        this.SaveHiddenSteamIds(updatedHiddenSteamIds);
-        this.hiddenSteamIds.Clear();
+        SaveHiddenSteamIds(updatedHiddenSteamIds);
+        hiddenSteamIds.Clear();
         foreach (ulong hiddenSteamId in updatedHiddenSteamIds)
-        {
-            this.hiddenSteamIds.Add(hiddenSteamId);
-        }
-
-        this.RefreshPlayerTag(player);
-    }
-
-    /* On unload: a reloaded plugin starts without knowing these entities */
-    public void RemoveAllTagEntities()
-    {
-        foreach (ulong steamId in this.activeTags.Keys.Concat(this.activeTagBackgrounds.Keys).ToArray())
-        {
-            this.RemoveTagEntity(steamId);
-        }
-    }
-
-    /* Text above the pawn's head: it follows the pawn and turns to face every viewer */
-    private static CPointWorldText? CreateOverheadText(
-        CCitadelPlayerPawn pawn,
-        string text,
-        uint color)
-    {
-        Vector3 headPosition = pawn.Position + new Vector3(0f, 0f, TagHeight);
-        var entity = CPointWorldText.Create(
-            text,
-            headPosition,
-            fontSize: FontSize,
-            worldUnitsPerPx: WorldUnitsPerPx,
-            fontName: "RetailDemo-Bold",
-            reorientMode: 1);
-        if (entity == null)
-        {
-            return null;
-        }
-
-        entity.ColorABGR = color;
-        entity.JustifyHorizontal = HorizontalJustify.Center;
-        entity.SetParent(pawn);
-        entity.Teleport(
-            position: headPosition,
-            angles: UprightTextAngles);
-        return entity;
-    }
-
-    /* A row of block glyphs wide enough to sit behind the tag text */
-    private static string BuildBackgroundRow(string tagText)
-    {
-        // 0.41 is the average character width of the font relative to its size.
-        float textWidth = tagText.Length * FontSize * WorldUnitsPerPx * 0.41f;
-        float glyphWidth = FontSize * WorldUnitsPerPx;
-        int glyphCount = Math.Max(
-            1,
-            (int)Math.Ceiling((textWidth + (TagBackgroundPadding * 2f)) / glyphWidth));
-        string row = new(TagBackgroundGlyph, glyphCount);
-        return string.Join("\n", Enumerable.Repeat(row, TagBackgroundRows));
-    }
-
-    private static void BackUpLegacyFile(string path)
-    {
-        if (!File.Exists(path))
-        {
-            return;
-        }
-
-        File.Copy(
-            path,
-            $"{path}.migrated-{DateTime.UtcNow:yyyyMMdd-HHmmss}",
-            overwrite: false);
-    }
-
-    private static string NormalizePlayerName(string playerName)
-    {
-        if (string.IsNullOrWhiteSpace(playerName))
-        {
-            throw new ArgumentException("A player name is required.", nameof(playerName));
-        }
-
-        return playerName.Trim();
+            hiddenSteamIds.Add(hiddenSteamId);
+        RefreshPlayerTag(player);
     }
 
     private void RefreshPlayerTag(
@@ -472,40 +360,39 @@ public sealed class PlayerTagManager
         int retriesRemaining)
     {
         if (!player.IsValid)
-        {
             return;
-        }
 
         ulong steamId = player.PlayerSteamId;
-
-        if (
-            this.hiddenSteamIds.Contains(steamId) ||
-            !this.stableTags.TryGetValue(steamId, out PlayerTag tag) ||
-            this.GetTagStyle(tag, steamId) is not { } style)
-        {
-            this.RemoveTagEntity(steamId);
-            return;
-        }
-
         var pawn = player.GetHeroPawn();
         if (pawn == null || !pawn.IsValid)
         {
-            this.RemoveTagEntity(steamId);
+            RemoveTagEntity(steamId);
             if (retriesRemaining > 0)
-            {
-                this.ScheduleTagRetry(player, steamId, version, retriesRemaining - 1);
-            }
-
+                ScheduleTagRetry(player, steamId, version, retriesRemaining - 1);
             return;
         }
 
-        if (HasCurrentTagEntities(steamId, tag, pawn))
+        if (hiddenSteamIds.Contains(steamId))
         {
+            RemoveTagEntity(steamId);
             return;
         }
 
-        this.RemoveTagEntity(steamId);
-        CreateTagEntities(steamId, player.PlayerName, pawn, tag, style);
+        if (
+            stableTags.TryGetValue(steamId, out PlayerTag tag) &&
+            GetTagStyle(tag, steamId, player.PlayerName) is { } style
+        )
+        {
+            if (!HasCurrentTagEntities(steamId, tag, pawn, style.Text))
+            {
+                RemoveTagEntity(steamId);
+                CreateTagEntities(steamId, player.PlayerName, pawn, tag, style);
+            }
+        }
+        else
+        {
+            RemoveTagEntity(steamId);
+        }
     }
 
     /* The hero pawn is not ready yet: try again unless a newer refresh started */
@@ -513,15 +400,17 @@ public sealed class PlayerTagManager
         CCitadelPlayerController player,
         ulong steamId,
         int version,
-        int retriesRemaining)
+        int retriesRemaining
+    )
     {
-        this.server.ScheduleOnce(0.5.Seconds(), () =>
+        server.ScheduleOnce(0.5.Seconds(), () =>
         {
             if (
-                this.refreshVersions.TryGetValue(steamId, out int activeVersion) &&
-                activeVersion == version)
+                refreshVersions.TryGetValue(steamId, out int activeVersion) &&
+                activeVersion == version
+            )
             {
-                this.RefreshPlayerTag(player, version, retriesRemaining);
+                RefreshPlayerTag(player, version, retriesRemaining);
             }
         });
     }
@@ -530,32 +419,40 @@ public sealed class PlayerTagManager
     private bool HasCurrentTagEntities(
         ulong steamId,
         PlayerTag tag,
-        CCitadelPlayerPawn pawn) =>
+        CCitadelPlayerPawn pawn,
+        string displayText
+    ) =>
         tag != PlayerTag.GuildTag &&
-        this.activeTagValues.TryGetValue(steamId, out PlayerTag activeTag) &&
+        activeTagValues.TryGetValue(steamId, out PlayerTag activeTag) &&
         activeTag == tag &&
-        this.activeTagPawnHandles.TryGetValue(steamId, out uint activePawnHandle) &&
+        activeTagDisplayTexts.TryGetValue(steamId, out string? activeDisplayText) &&
+        activeDisplayText == displayText &&
+        activeTagPawnHandles.TryGetValue(steamId, out uint activePawnHandle) &&
         activePawnHandle == pawn.EntityHandle &&
-        this.activeTagBackgrounds.TryGetValue(steamId, out var background) &&
+        activeTagBackgrounds.TryGetValue(steamId, out var background) &&
         background.IsValid &&
-        this.activeTags.TryGetValue(steamId, out var text) &&
-        text.IsValid;
+        activeTags.TryGetValue(steamId, out var texts) &&
+        texts.Count > 0 &&
+        texts.All(text => text.IsValid);
 
     private void CreateTagEntities(
         ulong steamId,
         string playerName,
         CCitadelPlayerPawn pawn,
         PlayerTag tag,
-        TagStyle style)
+        TagStyle style
+    )
     {
         var background = CreateOverheadText(
             pawn,
-            BuildBackgroundRow(style.Text),
-            (uint)TagBackgroundAlpha << 24);
+            BuildBackgroundRow(style.Text, tag == PlayerTag.Rank),
+            (uint)TagBackgroundAlpha << 24
+        );
         if (background == null)
         {
             Console.WriteLine(
-                $"[aimLOCK] Failed to create the background for {playerName}'s overhead tag.");
+                $"[aimLOCK] Failed to create the background for {playerName}'s overhead tag."
+            );
             return;
         }
 
@@ -565,26 +462,132 @@ public sealed class PlayerTagManager
         var text = CreateOverheadText(
             pawn,
             style.Text,
-            style.Color);
+            GetTagTextColor(style)
+        );
         if (text == null)
         {
             background.Remove();
             Console.WriteLine(
-                $"[aimLOCK] Failed to create the overhead tag for {playerName}.");
+                $"[aimLOCK] Failed to create the overhead tag for {playerName}."
+            );
             return;
         }
 
-        this.activeTags[steamId] = text;
-        this.activeTagBackgrounds[steamId] = background;
-        this.activeTagValues[steamId] = tag;
-        this.activeTagPawnHandles[steamId] = pawn.EntityHandle;
+        activeTags[steamId] = new List<CPointWorldText> { text };
+        activeTagBackgrounds[steamId] = background;
+        activeTagValues[steamId] = tag;
+        activeTagDisplayTexts[steamId] = style.Text;
+        activeTagPawnHandles[steamId] = pawn.EntityHandle;
     }
 
-    private TagStyle? GetTagStyle(PlayerTag tag, ulong steamId)
+    /* Text above the pawn's head: it follows the pawn and turns to face every viewer */
+    private static CPointWorldText? CreateOverheadText(
+        CCitadelPlayerPawn pawn,
+        string text,
+        uint color,
+        float height = TagHeight,
+        float horizontalOffset = 0f
+    )
+    {
+        Vector3 headPosition = pawn.Position +
+            new Vector3(0f, horizontalOffset, height);
+        var entity = CPointWorldText.Create(
+            text,
+            headPosition,
+            fontSize: FontSize,
+            worldUnitsPerPx: WorldUnitsPerPx,
+            fontName: "RetailDemo-Bold",
+            reorientMode: 1
+        );
+        if (entity == null)
+            return null;
+
+        entity.ColorABGR = color;
+        entity.JustifyHorizontal = HorizontalJustify.Center;
+        entity.SetParent(pawn);
+        entity.Teleport(
+            position: headPosition,
+            angles: UprightTextAngles
+        );
+        return entity;
+    }
+
+    private static uint GetTagTextColor(TagStyle style) =>
+        style.ColorStopCount switch
+        {
+            <= 1 => style.Color,
+            2 => InterpolateAbgr(style.Color, style.EndColor, 0.5f),
+            _ => style.MiddleColor
+        };
+
+    private static uint InterpolateAbgr(uint start, uint end, float amount)
+    {
+        static uint BlendChannel(uint startChannel, uint endChannel, float t) =>
+            (uint)Math.Round(startChannel + (endChannel - (double)startChannel) * t);
+
+        uint alpha = BlendChannel(start >> 24, end >> 24, amount);
+        uint blue = BlendChannel((start >> 16) & 0xFF, (end >> 16) & 0xFF, amount);
+        uint green = BlendChannel((start >> 8) & 0xFF, (end >> 8) & 0xFF, amount);
+        uint red = BlendChannel(start & 0xFF, end & 0xFF, amount);
+        return alpha << 24 | blue << 16 | green << 8 | red;
+    }
+
+    /* A row of block glyphs wide enough to sit behind the tag text */
+    private static string BuildBackgroundRow(string tagText, bool isRankTag)
+    {
+        // 0.41 is the average character width of the font relative to its size.
+        float textWidth = tagText.Length * FontSize * WorldUnitsPerPx * 0.41f;
+        float glyphWidth = FontSize * WorldUnitsPerPx;
+        float padding = TagBackgroundPadding +
+            (isRankTag ? RankTagExtraBackgroundPadding : 0f);
+        int glyphCount = Math.Max(
+            1,
+            (int)Math.Ceiling((textWidth + padding * 2f) / glyphWidth)
+        );
+        string row = new(TagBackgroundGlyph, glyphCount);
+        return string.Join("\n", Enumerable.Repeat(row, TagBackgroundRows));
+    }
+
+    public static bool TryParseTag(string tagName, out PlayerTag tag)
+    {
+        tag = tagName.Trim().ToUpperInvariant() switch
+        {
+            "YT" => PlayerTag.YouTube,
+            "TTV" => PlayerTag.Twitch,
+            "OWNER" => PlayerTag.Owner,
+            "STAFF" => PlayerTag.Staff,
+            "AIMLOCK" => PlayerTag.Aimlock,
+            "SUPPORTER" => PlayerTag.Supporter,
+            "GUILD" or "GUILDTAG" => PlayerTag.GuildTag,
+            "RANK" => PlayerTag.Rank,
+            _ => (PlayerTag)(-1)
+        };
+        return Enum.IsDefined(typeof(PlayerTag), tag);
+    }
+
+    public static string GetTagToken(PlayerTag tag) =>
+        tag switch
+        {
+            PlayerTag.YouTube => "YT",
+            PlayerTag.Twitch => "TTV",
+            PlayerTag.Owner => "OWNER",
+            PlayerTag.Staff => "STAFF",
+            PlayerTag.Aimlock => "AIMLOCK",
+            PlayerTag.Supporter => "SUPPORTER",
+            PlayerTag.GuildTag => "GUILDTAG",
+            PlayerTag.Rank => "RANK",
+            _ => throw new ArgumentOutOfRangeException(nameof(tag))
+        };
+
+    private TagStyle? GetTagStyle(
+        PlayerTag tag,
+        ulong steamId,
+        string playerName
+    )
     {
         if (tag == PlayerTag.GuildTag)
         {
-            string? guildTag = this.server.GuildManager.GetMemberTag(steamId);
+            string? guildTag = server.GuildManager.GetMemberTag(steamId);
             return string.IsNullOrWhiteSpace(guildTag)
                 ? null
                 : new TagStyle($"[{guildTag}]", 0xFFFFFFFF);
@@ -599,8 +602,27 @@ public sealed class PlayerTagManager
             PlayerTag.Staff => new TagStyle("[STAFF]", 0xFF00FFFF),
             PlayerTag.Aimlock => new TagStyle("[aimlock.xyz]", 0xFFFFFFFF),
             PlayerTag.Supporter => new TagStyle("[♥]", 0xFFB469FF),
-            _ => throw new ArgumentOutOfRangeException(nameof(tag)),
+            PlayerTag.Rank => GetRankTagStyle(steamId, playerName),
+            _ => throw new ArgumentOutOfRangeException(nameof(tag))
         };
+    }
+
+    private TagStyle GetRankTagStyle(ulong steamId, string playerName)
+    {
+        int rating = server.RankedElo.GetStats(
+            steamId.ToString(
+                System.Globalization.CultureInfo.InvariantCulture
+            ),
+            playerName
+        ).Rating;
+        var rank = RankedEloManager.GetRankTag(rating);
+        return new TagStyle(
+            rank.Text,
+            rank.StartColorABGR,
+            rank.MiddleColorABGR,
+            rank.EndColorABGR,
+            rank.ColorStopCount
+        );
     }
 
     private void RefreshOnlinePlayer(ulong steamId)
@@ -608,28 +630,30 @@ public sealed class PlayerTagManager
         foreach (var player in Players.GetAll())
         {
             if (player.PlayerSteamId == steamId)
-            {
                 RefreshPlayerTag(player);
-            }
         }
     }
 
     private ulong[] ResolveLegacyName(
         string playerName,
-        IEnumerable<CCitadelPlayerController> onlinePlayers) =>
+        IEnumerable<CCitadelPlayerController> onlinePlayers
+    ) =>
         onlinePlayers
             .Where(player => !player.IsBot && string.Equals(
                 player.PlayerName?.Trim(),
                 playerName,
-                StringComparison.OrdinalIgnoreCase))
+                StringComparison.OrdinalIgnoreCase
+            ))
             .Select(player => player.PlayerSteamId)
-            .Concat(this.server.PlayerRecords.Values
+            .Concat(server.PlayerRecords.Values
                 .Where(record =>
                     !string.IsNullOrWhiteSpace(record.LastKnownName) &&
                     string.Equals(
                         record.LastKnownName.Trim(),
                         playerName,
-                        StringComparison.OrdinalIgnoreCase))
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
                 .Select(record => record.SteamId))
             .Where(steamId => steamId != 0)
             .Distinct()
@@ -639,46 +663,43 @@ public sealed class PlayerTagManager
 
     private void MigrateNameKeyedTags()
     {
-        if (this.tags.Count == 0 && this.hiddenTags.Count == 0)
-        {
+        if (tags.Count == 0 && hiddenTags.Count == 0)
             return;
-        }
 
         var onlinePlayers = Players.GetAll().ToArray();
-        var updatedStableTags = new Dictionary<ulong, PlayerTag>(this.stableTags);
-        var updatedHiddenSteamIds = new HashSet<ulong>(this.hiddenSteamIds);
+        var updatedStableTags = new Dictionary<ulong, PlayerTag>(stableTags);
+        var updatedHiddenSteamIds = new HashSet<ulong>(hiddenSteamIds);
 
-        foreach (var entry in this.tags)
+        foreach (var entry in tags)
         {
             ulong[] steamIds = ResolveLegacyName(entry.Key, onlinePlayers);
             if (steamIds.Length != 1)
             {
                 Console.WriteLine(
                     $"Failed to migrate the {GetTagToken(entry.Value)} tag for \"{entry.Key}\": " +
-                    $"{steamIds.Length} players match that name. Set it again with /tag.");
+                    $"{steamIds.Length} players match that name. Set it again with /tag."
+                );
                 continue;
             }
 
             updatedStableTags.TryAdd(steamIds[0], entry.Value);
         }
 
-        foreach (string playerName in this.hiddenTags)
+        foreach (string playerName in hiddenTags)
         {
             ulong[] steamIds = ResolveLegacyName(playerName, onlinePlayers);
             if (steamIds.Length == 1)
-            {
                 updatedHiddenSteamIds.Add(steamIds[0]);
-            }
         }
 
         try
         {
-            BackUpLegacyFile(this.tagsFilePath);
-            BackUpLegacyFile(this.visibilityFilePath);
-            this.SaveStableTags(updatedStableTags);
-            this.SaveHiddenSteamIds(updatedHiddenSteamIds);
-            this.SaveTags(new Dictionary<string, PlayerTag>());
-            this.SaveHiddenTags(new HashSet<string>());
+            BackUpLegacyFile(tagsFilePath);
+            BackUpLegacyFile(visibilityFilePath);
+            SaveStableTags(updatedStableTags);
+            SaveHiddenSteamIds(updatedHiddenSteamIds);
+            SaveTags(new Dictionary<string, PlayerTag>());
+            SaveHiddenTags(new HashSet<string>());
         }
         catch (IOException ex)
         {
@@ -691,224 +712,257 @@ public sealed class PlayerTagManager
             return;
         }
 
-        this.ReplaceStableTags(updatedStableTags);
-        this.hiddenSteamIds.Clear();
+        ReplaceStableTags(updatedStableTags);
+        hiddenSteamIds.Clear();
         foreach (ulong steamId in updatedHiddenSteamIds)
-        {
-            this.hiddenSteamIds.Add(steamId);
-        }
-
-        this.tags.Clear();
-        this.hiddenTags.Clear();
+            hiddenSteamIds.Add(steamId);
+        tags.Clear();
+        hiddenTags.Clear();
 
         Console.WriteLine("[aimLOCK] Overhead tags are now saved by SteamID. Current holders:");
-        foreach (var entry in this.stableTags)
+        foreach (var entry in stableTags)
         {
-            string name = this.server.PlayerRecords.TryGetValue(entry.Key, out var record)
+            string name = server.PlayerRecords.TryGetValue(entry.Key, out var record)
                 ? record.LastKnownName
                 : "unknown";
             Console.WriteLine(
-                $"[aimLOCK]   {entry.Key} ({name}): {GetTagToken(entry.Value)}");
+                $"[aimLOCK]   {entry.Key} ({name}): {GetTagToken(entry.Value)}"
+            );
         }
+    }
+
+    private static void BackUpLegacyFile(string path)
+    {
+        if (!File.Exists(path))
+            return;
+
+        File.Copy(
+            path,
+            $"{path}.migrated-{DateTime.UtcNow:yyyyMMdd-HHmmss}",
+            overwrite: false
+        );
     }
 
     private void RemoveTagEntity(ulong steamId)
     {
         if (
-            this.activeTagBackgrounds.Remove(steamId, out var backgroundText) &&
-            backgroundText.IsValid)
+            activeTagBackgrounds.Remove(steamId, out var backgroundText) &&
+            backgroundText.IsValid
+        )
         {
             backgroundText.Remove();
         }
 
-        if (this.activeTags.Remove(steamId, out var text) && text.IsValid)
+        if (activeTags.Remove(steamId, out var texts))
         {
-            text.Remove();
+            foreach (var text in texts)
+            {
+                if (text.IsValid)
+                    text.Remove();
+            }
         }
 
-        this.activeTagValues.Remove(steamId);
-        this.activeTagPawnHandles.Remove(steamId);
+        activeTagValues.Remove(steamId);
+        activeTagDisplayTexts.Remove(steamId);
+        activeTagPawnHandles.Remove(steamId);
+    }
+
+    /* On unload: a reloaded plugin starts without knowing these entities */
+    public void RemoveAllTagEntities()
+    {
+        ulong[] steamIds = activeTags.Keys
+            .Concat(activeTagBackgrounds.Keys)
+            .Distinct()
+            .ToArray();
+        foreach (ulong steamId in steamIds)
+            RemoveTagEntity(steamId);
+    }
+
+    private readonly record struct TagStyle(
+        string Text,
+        uint Color,
+        uint MiddleColor,
+        uint EndColor,
+        int ColorStopCount
+    )
+    {
+        public TagStyle(string text, uint color)
+            : this(text, color, color, color, 1)
+        {
+        }
     }
 
     private void ReplaceStableTags(Dictionary<ulong, PlayerTag> updatedTags)
     {
-        this.stableTags.Clear();
+        stableTags.Clear();
         foreach (var entry in updatedTags)
-        {
-            this.stableTags[entry.Key] = entry.Value;
-        }
+            stableTags[entry.Key] = entry.Value;
     }
 
     private void ReplaceGrantedTags(
-        Dictionary<ulong, HashSet<PlayerTag>> updatedGrants)
+        Dictionary<ulong, HashSet<PlayerTag>> updatedGrants
+    )
     {
-        this.grantedTags.Clear();
+        grantedTags.Clear();
         foreach (var entry in updatedGrants)
-        {
-            this.grantedTags[entry.Key] = entry.Value;
-        }
+            grantedTags[entry.Key] = entry.Value;
+    }
+
+    private static string NormalizePlayerName(string playerName)
+    {
+        if (string.IsNullOrWhiteSpace(playerName))
+            throw new ArgumentException("A player name is required.", nameof(playerName));
+
+        return playerName.Trim();
     }
 
     private void LoadTags()
     {
         var loaded = JsonStore.Load(
-            this.tagsFilePath,
+            tagsFilePath,
             () => new Dictionary<string, PlayerTag>(),
-            JsonOptions);
+            JsonOptions
+        );
         foreach (var entry in loaded)
         {
             if (Enum.IsDefined(typeof(PlayerTag), entry.Value))
-            {
-                this.tags[NormalizePlayerName(entry.Key)] = entry.Value;
-            }
+                tags[NormalizePlayerName(entry.Key)] = entry.Value;
         }
     }
 
     private void LoadHiddenTags()
     {
         var loaded = JsonStore.Load(
-            this.visibilityFilePath,
+            visibilityFilePath,
             () => new HashSet<string>(),
-            JsonOptions);
+            JsonOptions
+        );
         foreach (string playerName in loaded)
         {
             if (!string.IsNullOrWhiteSpace(playerName))
-            {
-                this.hiddenTags.Add(NormalizePlayerName(playerName));
-            }
+                hiddenTags.Add(NormalizePlayerName(playerName));
         }
     }
 
     private void LoadStableTags()
     {
         var loaded = JsonStore.Load(
-            this.stableTagsFilePath,
+            stableTagsFilePath,
             () => new Dictionary<ulong, PlayerTag>(),
-            JsonOptions);
+            JsonOptions
+        );
         foreach (var entry in loaded)
         {
             if (Enum.IsDefined(typeof(PlayerTag), entry.Value))
-            {
-                this.stableTags[entry.Key] = entry.Value;
-            }
+                stableTags[entry.Key] = entry.Value;
         }
     }
 
     private void LoadGrantedTags()
     {
         var loaded = JsonStore.Load(
-            this.grantedTagsFilePath,
+            grantedTagsFilePath,
             () => new Dictionary<ulong, HashSet<PlayerTag>>(),
-            JsonOptions);
+            JsonOptions
+        );
         foreach (var entry in loaded)
         {
             if (entry.Key == 0 || entry.Key == ulong.MaxValue || entry.Value == null)
-            {
                 continue;
-            }
 
             PlayerTag[] validTags = entry.Value
                 .Where(tag => Enum.IsDefined(typeof(PlayerTag), tag))
                 .Distinct()
                 .ToArray();
             if (validTags.Length > 0)
-            {
-                this.grantedTags[entry.Key] = new HashSet<PlayerTag>(validTags);
-            }
+                grantedTags[entry.Key] = new HashSet<PlayerTag>(validTags);
         }
     }
 
     private void LoadHiddenSteamIds()
     {
         var loaded = JsonStore.Load(
-            this.stableVisibilityFilePath,
+            stableVisibilityFilePath,
             () => new HashSet<ulong>(),
-            JsonOptions);
+            JsonOptions
+        );
         foreach (ulong steamId in loaded)
-        {
-            this.hiddenSteamIds.Add(steamId);
-        }
+            hiddenSteamIds.Add(steamId);
     }
 
     private void LoadClearedSteamIds()
     {
         var loaded = JsonStore.Load(
-            this.clearedTagsFilePath,
+            clearedTagsFilePath,
             () => new HashSet<ulong>(),
-            JsonOptions);
+            JsonOptions
+        );
         foreach (ulong steamId in loaded)
-        {
-            this.clearedSteamIds.Add(steamId);
-        }
+            clearedSteamIds.Add(steamId);
     }
 
     private void SetTagCleared(ulong steamId, bool cleared)
     {
-        if (this.clearedSteamIds.Contains(steamId) == cleared)
-        {
+        if (clearedSteamIds.Contains(steamId) == cleared)
             return;
-        }
 
-        var updatedClearedSteamIds = new HashSet<ulong>(this.clearedSteamIds);
+        var updatedClearedSteamIds = new HashSet<ulong>(clearedSteamIds);
         if (cleared)
-        {
             updatedClearedSteamIds.Add(steamId);
-        }
         else
-        {
             updatedClearedSteamIds.Remove(steamId);
-        }
 
         JsonStore.Save(
-            this.clearedTagsFilePath,
+            clearedTagsFilePath,
             updatedClearedSteamIds,
             JsonOptions,
-            durable: false);
+            durable: false
+        );
         if (cleared)
-        {
-            this.clearedSteamIds.Add(steamId);
-        }
+            clearedSteamIds.Add(steamId);
         else
-        {
-            this.clearedSteamIds.Remove(steamId);
-        }
+            clearedSteamIds.Remove(steamId);
     }
 
     private void SaveHiddenTags(HashSet<string> hiddenTagsToSave) =>
         JsonStore.Save(
-            this.visibilityFilePath,
+            visibilityFilePath,
             hiddenTagsToSave,
             JsonOptions,
-            durable: false);
+            durable: false
+        );
 
     private void SaveHiddenSteamIds(HashSet<ulong> hiddenSteamIdsToSave) =>
         JsonStore.Save(
-            this.stableVisibilityFilePath,
+            stableVisibilityFilePath,
             hiddenSteamIdsToSave,
             JsonOptions,
-            durable: false);
+            durable: false
+        );
 
     private void SaveTags(Dictionary<string, PlayerTag> tagsToSave) =>
         JsonStore.Save(
-            this.tagsFilePath,
+            tagsFilePath,
             tagsToSave,
             JsonOptions,
-            durable: false);
+            durable: false
+        );
 
     private void SaveStableTags(Dictionary<ulong, PlayerTag> tagsToSave) =>
         JsonStore.Save(
-            this.stableTagsFilePath,
+            stableTagsFilePath,
             tagsToSave,
             JsonOptions,
-            durable: false);
+            durable: false
+        );
 
     private void SaveGrantedTags(
-        Dictionary<ulong, HashSet<PlayerTag>> grantsToSave) =>
+        Dictionary<ulong, HashSet<PlayerTag>> grantsToSave
+    ) =>
         JsonStore.Save(
-            this.grantedTagsFilePath,
+            grantedTagsFilePath,
             grantsToSave,
             JsonOptions,
-            durable: false);
-
-    private readonly record struct TagStyle(string Text, uint Color);
+            durable: false
+        );
 }
