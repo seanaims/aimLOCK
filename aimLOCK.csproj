@@ -4,32 +4,35 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <DeadlockDir>C:\Program Files (x86)\Steam\steamapps\common\Deadlock</DeadlockDir>
+    <ManagedDir>$(DeadlockDir)\game\bin\win64\managed</ManagedDir>
   </PropertyGroup>
 
-<ItemGroup>
-  <Reference Include="DeadworksManaged.Api">
-    <HintPath>D:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\managed\DeadworksManaged.Api.dll</HintPath>
-  </Reference>
-  <Reference Include="DeadworksManaged.Game">
-    <HintPath>D:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\managed\DeadworksManaged.Game.dll</HintPath>
-  </Reference>
-  <Reference Include="Google.Protobuf">
-    <HintPath>D:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\managed\Google.Protobuf.dll</HintPath>
-  </Reference>
-</ItemGroup>
-
-<ItemGroup>
-  <PackageReference Include="StyleCop.Analyzers" Version="1.3.180">
-    <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-    <PrivateAssets>all</PrivateAssets>
-  </PackageReference>
-</ItemGroup>
-
-<Target Name="DeployToGame" AfterTargets="Build">
   <ItemGroup>
-    <DeployFiles Include="$(OutputPath)aimLOCK.dll;$(OutputPath)aimLOCK.pdb" />
-  </ItemGroup>
-  <Copy SourceFiles="@(DeployFiles)" DestinationFolder="D:\SteamLibrary\steamapps\common\Deadlock\game\bin\win64\managed\plugins" SkipUnchangedFiles="false" Retries="0" ContinueOnError="WarnAndContinue" />
-</Target>
-</Project>
+    <Reference Include="DeadworksManaged.Api">
+      <HintPath>$(ManagedDir)\DeadworksManaged.Api.dll</HintPath>
+    </Reference>
 
+    <Reference Include="DeadworksManaged.Game">
+      <HintPath>$(ManagedDir)\DeadworksManaged.Game.dll</HintPath>
+    </Reference>
+
+    <Reference Include="Google.Protobuf">
+      <HintPath>$(ManagedDir)\Google.Protobuf.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="DeployToGame" AfterTargets="Build">
+    <ItemGroup>
+      <DeployFiles Include="$(TargetPath);$(OutputPath)aimLOCK.pdb" />
+    </ItemGroup>
+
+    <Copy
+      SourceFiles="@(DeployFiles)"
+      DestinationFolder="$(ManagedDir)\plugins"
+      SkipUnchangedFiles="false"
+      Retries="0"
+      ContinueOnError="WarnAndContinue" />
+  </Target>
+
+</Project>
